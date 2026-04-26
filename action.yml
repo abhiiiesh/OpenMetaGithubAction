@@ -1,0 +1,75 @@
+name: 'Data Impact Analysis'
+description: 'Uses OpenMetadata MCP to analyze downstream impact of data changes'
+
+inputs:
+  ometa-host:
+    description: 'OpenMetadata Host URL'
+    required: true
+  ometa-token:
+    description: 'OpenMetadata JWT Token'
+    required: true
+  openai-api-key:
+    description: 'OpenAI API Key for the AI Agent'
+    required: true
+  github-token:
+    description: 'GitHub token for posting PR comments'
+    required: false
+    default: ${{ github.token }}
+  python-files-glob:
+    description: 'Optional glob pattern to filter which files trigger analysis (e.g. "**/*.sql")'
+    required: false
+    default: ''
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install dependencies
+      shell: bash
+      run: |
+        pip install -r ${{ github.action_path }}/requirements.txt
+
+    - name: Generate diff
+      shell: bash
+      id: diff
+      run: |
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          git fetch origin ${{ github.event.pull_request.base.sha }} --depth=1
+          git diff ${{ github.event.pull_request.base.sha }}...HEAD > changes.diff
+        else
+          # Fallback for workflow_dispatch or other events
+          git diff HEAD~1...HEAD > changes.diff
+        fi
+        echo "Diff generated."
+
+    - name: Run impact analysis
+      shell: bash
+      env:
+        AI_SDK_HOST: ${{ inputs.ometa-host }}
+        AI_SDK_TOKEN: ${{ inputs.ometa-token }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+      run: |
+        python ${{ github.action_path }}/batch_analyzer.py changes.diff > impact_report.md
+
+    - name: Post PR comment
+      if: github.event_name == 'pull_request'
+      uses: peter-evans/create-or-update-comment@v4
+      with:
+        token: ${{ inputs.github-token }}
+        issue-number: ${{ github.event.pull_request.number }}
+        body-path: impact_report.md
+        edit-mode: replace
+
+    - name: Write to step summary
+      if: always()
+      shell: bash
+      run: |
+        if [ -f impact_report.md ]; then
+          echo "## Data Impact Analysis" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          cat impact_report.md >> $GITHUB_STEP_SUMMARY
+        fi
